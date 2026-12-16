@@ -7,11 +7,10 @@ from collections.abc import Iterable
 from typing import Any, NoReturn, cast
 
 from dcim.choices import InterfaceModeChoices
-from dcim.models import Interface, Site, SiteGroup
-from django.contrib.contenttypes.models import ContentType
+from dcim.models import Interface
 from django.core.exceptions import NON_FIELD_ERRORS, FieldDoesNotExist, ValidationError
 from django.db import transaction
-from django.db.models import Case, Field, ForeignKey, IntegerField, ManyToManyField, Model, Q, QuerySet, Value, When
+from django.db.models import Field, ForeignKey, ManyToManyField, Model, QuerySet
 from ipam.models import VLAN
 from utilities.exceptions import AbortRequest
 
@@ -25,33 +24,9 @@ SAVED_INTERFACE_FIELDS = (*TEMPLATE_INTERFACE_FIELDS.values(), "untagged_vlan", 
 def get_matching_templates(interface, interface_role) -> QuerySet[InterfaceTemplate]:
     """Return the interface templates of a role that match an interface, the one that applies first.
 
-    Priority order: site-scoped > site-group-scoped > global (no scope).
+    See InterfaceTemplate.objects.for_interface() for the priority order.
     """
-    site = interface.device.site
-    site_group_id = getattr(site, "group_id", None)
-
-    site_ct = ContentType.objects.get_for_model(Site)
-    site_group_ct = ContentType.objects.get_for_model(SiteGroup)
-
-    scope_q = Q(scope_type__isnull=True)  # global
-    if site:
-        scope_q |= Q(scope_type=site_ct, scope_id=site.pk)
-    if site_group_id:
-        scope_q |= Q(scope_type=site_group_ct, scope_id=site_group_id)
-
-    return (
-        InterfaceTemplate.objects.filter(interface_role=interface_role)
-        .filter(scope_q)
-        .annotate(
-            scope_priority=Case(
-                When(scope_type=site_ct, then=Value(0)),
-                When(scope_type=site_group_ct, then=Value(1)),
-                default=Value(2),
-                output_field=IntegerField(),
-            )
-        )
-        .order_by("scope_priority", "pk")
-    )
+    return InterfaceTemplate.objects.for_interface(interface, interface_role)
 
 
 def _get_matching_template(assignment: InterfaceRoleAssignment) -> InterfaceTemplate | None:

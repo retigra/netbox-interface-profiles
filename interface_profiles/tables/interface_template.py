@@ -11,7 +11,14 @@ from ..models import InterfaceTemplate
 class InterfaceTemplateTable(NetBoxTable):
     name = tables.Column(linkify=True)
     interface_role = tables.Column(linkify=True)
-    scope = tables.Column(verbose_name="Scope", default="—", orderable=False, linkify=True)
+    scope_type = columns.ContentTypeColumn(verbose_name="Scope type")
+    # The scopes property already returns a (prefetched) queryset, which must not be filtered again
+    scopes = columns.ManyToManyColumn(
+        verbose_name="Scope",
+        linkify_item=True,
+        filter=lambda scopes: scopes,
+        orderable=False,
+    )
     enabled = columns.BooleanColumn()
     mgmt_only = columns.BooleanColumn(verbose_name="Management only")
     interface_description = tables.Column(verbose_name="Interface description")
@@ -50,7 +57,8 @@ class InterfaceTemplateTable(NetBoxTable):
             "id",
             "name",
             "interface_role",
-            "scope",
+            "scope_type",
+            "scopes",
             "description",
             "enabled",
             "mgmt_only",
@@ -85,7 +93,7 @@ class InterfaceTemplateTable(NetBoxTable):
         default_columns = (
             "name",
             "interface_role",
-            "scope",
+            "scopes",
             "mode",
             "untagged_vlan_vid",
             "tagged_vlans_vids",

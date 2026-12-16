@@ -210,15 +210,17 @@ To change the role, `PATCH` the assignment with a new `interface_role`. To remov
 
 ## Interface templates
 
-Interface templates are scoped with `scope_type` (`dcim.site` or `dcim.sitegroup`) and `scope_id`. Leave both empty
-for a global template. VLANs are set by VID, and choice fields take the same values as NetBox's interface endpoint:
+Interface templates are scoped with `scope_type` (`dcim.site` or `dcim.sitegroup`) and `scope_ids`, a list of
+site or site group IDs. Leave both empty for a global template. Setting `scope_ids` replaces all scope objects of the
+template; when you change `scope_type`, `scope_ids` is required. Responses also include the nested `scopes`. VLANs
+are set by VID, and choice fields take the same values as NetBox's interface endpoint:
 
 ```json
 {
   "interface_role": 4,
-  "name": "Amsterdam",
+  "name": "Amsterdam and Rotterdam",
   "scope_type": "dcim.site",
-  "scope_id": 12,
+  "scope_ids": [12, 13],
   "interface_description": "Workstation",
   "mode": "tagged",
   "untagged_vlan_vid": 100,

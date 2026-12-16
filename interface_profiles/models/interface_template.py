@@ -6,13 +6,16 @@ from typing import Any, cast
 
 from dcim.choices import InterfaceDuplexChoices, InterfaceModeChoices, InterfacePoEModeChoices, InterfacePoETypeChoices
 from dcim.constants import INTERFACE_MTU_MAX, INTERFACE_MTU_MIN
-from django.contrib.contenttypes.fields import GenericForeignKey
+from dcim.models import Site, SiteGroup
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+from django.db.models import Case, IntegerField, Q, Value, When
 from django.urls import reverse
 from ipam.constants import VLAN_VID_MAX, VLAN_VID_MIN
 from netbox.models import NetBoxModel
+from utilities.querysets import RestrictedQuerySet
 
 # Template fields applied to the interface, mapped to the interface field they set. VLANs are resolved separately.
 TEMPLATE_INTERFACE_FIELDS = {
@@ -51,9 +54,44 @@ def _set_null_field(verbose_name: str, help_text: str):
     return models.BooleanField(default=False, verbose_name=verbose_name, help_text=help_text)
 
 
+class InterfaceTemplateQuerySet(RestrictedQuerySet):
+    def for_interface(self, interface, interface_role):
+        """
+        Return the interface templates of a role matching an interface's site, the one that applies first.
+
+        Priority order: site-scoped > site-group-scoped > global (no scope).
+        """
+        site = interface.device.site
+        site_group_id = getattr(site, "group_id", None)
+
+        site_ct = ContentType.objects.get_for_model(Site)
+        site_group_ct = ContentType.objects.get_for_model(SiteGroup)
+
+        scope_q = Q(scope_type__isnull=True)  # global
+        if site:
+            scope_q |= Q(scope_type=site_ct, sites=site)
+        if site_group_id:
+            scope_q |= Q(scope_type=site_group_ct, site_groups=site_group_id)
+
+        return (
+            self.filter(interface_role=interface_role)
+            .filter(scope_q)
+            .distinct()
+            .annotate(
+                scope_priority=Case(
+                    When(scope_type=site_ct, then=Value(0)),
+                    When(scope_type=site_group_ct, then=Value(1)),
+                    default=Value(2),
+                    output_field=IntegerField(),
+                )
+            )
+            .order_by("scope_priority", "pk")
+        )
+
+
 class InterfaceTemplate(NetBoxModel):
     """
-    The interface attributes an InterfaceRole applies, globally or scoped to a Site or SiteGroup.
+    The interface attributes an InterfaceRole applies, globally or scoped to one or more Sites or SiteGroups.
 
     Empty attributes leave the interface unchanged, unless their set_null_<field> flag is enabled. VLANs are
     referenced by VID, so one template works in every site even though each site has its own VLAN objects.
@@ -65,9 +103,10 @@ class InterfaceTemplate(NetBoxModel):
         on_delete=models.CASCADE,
         related_name="interface_templates",
     )
+    # Only the scope objects of the scope type apply, a template without scope type is global
     scope_type = models.ForeignKey(to="contenttypes.ContentType", on_delete=models.CASCADE, blank=True, null=True)
-    scope_id = models.PositiveBigIntegerField(blank=True, null=True)
-    scope = GenericForeignKey(ct_field="scope_type", fk_field="scope_id")
+    sites = models.ManyToManyField(to="dcim.Site", related_name="+", blank=True)
+    site_groups = models.ManyToManyField(to="dcim.SiteGroup", related_name="+", blank=True)
 
     # Template identification
     name = models.CharField(max_length=100)
@@ -198,6 +237,8 @@ class InterfaceTemplate(NetBoxModel):
         "Clear Q-in-Q SVLAN", "Clear the interface Q-in-Q service VLAN when no SVLAN VID is set"
     )
 
+    objects = InterfaceTemplateQuerySet.as_manager()
+
     class Meta:
         ordering = ("interface_role", "name")
         verbose_name = "Interface Template"
@@ -220,10 +261,6 @@ class InterfaceTemplate(NetBoxModel):
 
         errors: dict[str, str] = {}
 
-        # NetBox validates a scope type without a scope, but not the other way around
-        if self.scope_id is not None and self.scope_type is None:
-            errors["scope_type"] = "Set the type of the scope, or no scope for a global template."
-
         vids = self.tagged_vlans_vids
         if not isinstance(vids, list) or not all(
             isinstance(vid, int) and VLAN_VID_MIN <= vid <= VLAN_VID_MAX for vid in vids
@@ -243,6 +280,22 @@ class InterfaceTemplate(NetBoxModel):
 
         if errors:
             raise ValidationError(errors)
+
+    @property
+    def scopes(self):
+        """Return the sites or site groups the template is scoped to, depending on its scope type."""
+        model = self.scope_type.model_class() if self.scope_type else None
+        if model is Site:
+            return self.sites.all()
+        if model is SiteGroup:
+            return self.site_groups.all()
+        return Site.objects.none()
+
+    def set_scopes(self, scopes) -> None:
+        """Assign the scope objects of the scope type, clearing those of any other scope type."""
+        model = self.scope_type.model_class() if self.scope_type else None
+        self.sites.set(scopes if model is Site else [])
+        self.site_groups.set(scopes if model is SiteGroup else [])
 
     def _has_value(self, field: str) -> bool:
         return getattr(self, cast(Any, self)._meta.get_field(field).attname) not in (None, "")

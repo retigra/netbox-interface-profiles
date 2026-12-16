@@ -6,6 +6,7 @@ import re
 
 from dcim.choices import InterfaceModeChoices, InterfaceTypeChoices
 from dcim.models import Device, DeviceRole, DeviceType, Interface, Manufacturer, Platform, Site, SiteGroup
+from django.contrib.contenttypes.models import ContentType
 from django.test import Client
 from django.urls import reverse
 from django.utils.html import escape
@@ -1084,6 +1085,80 @@ class RoleGroupViewTestCase(PluginViewTestCase):
         self.assertNotContains(response, "Ungrouped Role")
 
 
+class InterfaceTemplateScopeViewTestCase(PluginViewTestCase):
+    """Test the scope of interface templates in the list, detail and bulk edit views."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.role = InterfaceRole.objects.create(name="Scope View Role")
+        cls.sites = [Site.objects.create(name=f"Scope Site {i}", slug=f"scope-site-{i}") for i in range(3)]
+        cls.site_group = SiteGroup.objects.create(name="Scope Site Group", slug="scope-site-group")
+        cls.template = InterfaceTemplate.objects.create(
+            interface_role=cls.role, name="Scoped", scope_type=ContentType.objects.get_for_model(Site)
+        )
+        cls.template.set_scopes(cls.sites[:2])
+        cls.global_template = InterfaceTemplate.objects.create(interface_role=cls.role, name="Global")
+
+    def test_detail_and_list_show_all_scopes(self):
+        self.add_permissions("interface_profiles.view_interfacetemplate")
+
+        for url in (
+            self.template.get_absolute_url(),
+            reverse("plugins:interface_profiles:interfacetemplate_list"),
+        ):
+            response = self.client.get(url)
+            self.assertHttpStatus(response, 200)
+            self.assertContains(response, self.sites[0].name)
+            self.assertContains(response, self.sites[1].name)
+            self.assertNotContains(response, self.sites[2].name)
+
+    def test_list_filters_by_any_scope(self):
+        self.add_permissions("interface_profiles.view_interfacetemplate")
+
+        response = self.client.get(
+            reverse("plugins:interface_profiles:interfacetemplate_list"), {"scope_site_id": self.sites[1].pk}
+        )
+
+        self.assertHttpStatus(response, 200)
+        self.assertEqual(list(response.context["table"].data), [self.template])
+
+    def test_bulk_edit_sets_scopes(self):
+        self.add_permissions(
+            "interface_profiles.view_interfacetemplate",
+            "interface_profiles.change_interfacetemplate",
+            "dcim.view_sitegroup",
+        )
+
+        response = self.client.post(
+            reverse("plugins:interface_profiles:interfacetemplate_bulk_edit"),
+            {
+                "pk": [self.template.pk, self.global_template.pk],
+                "_apply": "",
+                "scope_type": ContentType.objects.get_for_model(SiteGroup).pk,
+                "scope": [self.site_group.pk],
+            },
+        )
+
+        self.assertHttpStatus(response, 302)
+        for template in (self.template, self.global_template):
+            template.refresh_from_db()
+            self.assertEqual(list(template.scopes), [self.site_group])
+            self.assertFalse(template.sites.exists())
+
+    def test_bulk_edit_nullify_scope_type_makes_templates_global(self):
+        self.add_permissions("interface_profiles.view_interfacetemplate", "interface_profiles.change_interfacetemplate")
+
+        response = self.client.post(
+            reverse("plugins:interface_profiles:interfacetemplate_bulk_edit"),
+            {"pk": [self.template.pk], "_apply": "", "_nullify": ["scope_type"]},
+        )
+
+        self.assertHttpStatus(response, 302)
+        self.template.refresh_from_db()
+        self.assertIsNone(self.template.scope_type)
+        self.assertFalse(self.template.sites.exists())
+
+
 class InterfaceTemplateViewTestCase(PluginViewTestCase):
     """Test the InterfaceTemplate detail, edit, bulk edit and import views."""
 
@@ -1184,12 +1259,12 @@ class InterfaceTemplateViewTestCase(PluginViewTestCase):
             "interface_profiles.view_interfacerole",
             "ipam.view_vrf",
         )
-        site = Site.objects.create(name="Import Site", slug="import-site")
+        sites = [Site.objects.create(name=f"Import Site {i}", slug=f"import-site-{i}") for i in range(2)]
         data = f"""
 - interface_role: Template View Role
   name: Imported Template
   scope_type: dcim.site
-  scope_id: {site.pk}
+  scope_ids: "{sites[0].pk},{sites[1].pk}"
   mode: tagged
   tagged_vlans_vids: "10,20-21"
   vrf: "65000:10"
@@ -1203,7 +1278,7 @@ class InterfaceTemplateViewTestCase(PluginViewTestCase):
 
         self.assertHttpStatus(response, 302)
         template = InterfaceTemplate.objects.get(name="Imported Template")
-        self.assertEqual(template.scope, site)
+        self.assertEqual(set(template.scopes), set(sites))
         self.assertEqual(template.tagged_vlans_vids, [10, 20, 21])
         self.assertEqual(template.vrf, self.vrf)
         self.assertEqual(template.poe_mode, "pd")

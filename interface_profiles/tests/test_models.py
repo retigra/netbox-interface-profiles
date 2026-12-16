@@ -140,12 +140,13 @@ class InterfaceTemplateTestCase(PluginModelTestCase):
             description="",
         )
         cls.site_group = SiteGroup.objects.create(name="SG-1", slug="sg-1")
+        cls.other_site_group = SiteGroup.objects.create(name="SG-2", slug="sg-2")
 
     def test_create_interface_template(self):
         """Test creating an InterfaceTemplate instance with optional fields."""
         template = InterfaceTemplate.objects.create(
             interface_role=self.role,
-            scope=self.site_group,
+            scope_type=ContentType.objects.get_for_model(SiteGroup),
             name="Access Port Template",
             description="",
             speed=1000,
@@ -157,9 +158,11 @@ class InterfaceTemplateTestCase(PluginModelTestCase):
             untagged_vlan_vid=10,
         )
 
+        template.set_scopes([self.site_group, self.other_site_group])
+
         self.assertEqual(template.name, "Access Port Template")
         self.assertEqual(template.interface_role, self.role)
-        self.assertEqual(template.scope, self.site_group)
+        self.assertEqual(set(template.scopes), {self.site_group, self.other_site_group})
         self.assertEqual(template.untagged_vlan_vid, 10)
         self.assertEqual(template.tagged_vlans_vids, [])
 
@@ -277,18 +280,6 @@ class InterfaceTemplateTestCase(PluginModelTestCase):
 
         self.assertEqual(set(context.exception.error_dict), {"tagged_vlans_vids"})
 
-    def test_scope_requires_type_and_object(self):
-        template = InterfaceTemplate(
-            interface_role=self.role,
-            name="Half Scoped",
-            scope_id=1,
-        )
-
-        with self.assertRaises(ValidationError) as context:
-            template.full_clean()
-
-        self.assertEqual(set(context.exception.error_dict), {"scope_type"})
-
     def test_template_form_parses_tagged_vlan_ranges(self):
         form = InterfaceTemplateForm(
             data={
@@ -323,6 +314,60 @@ class InterfaceTemplateTestCase(PluginModelTestCase):
         self.assertIsNone(template.poe_mode)
         self.assertTrue(template.set_null_duplex)
         self.assertFalse(template.set_null_mode)
+
+    def test_template_form_stores_multiple_scopes(self):
+        """The edit form scopes a template to all selected objects of the scope type."""
+        site = Site.objects.create(name="Form Site", slug="form-site", group=self.site_group)
+        template = InterfaceTemplate.objects.create(
+            interface_role=self.role, name="Form Scoped Template", scope_type=ContentType.objects.get_for_model(Site)
+        )
+        template.set_scopes([site])
+
+        form = InterfaceTemplateForm(
+            instance=template,
+            data={
+                "interface_role": self.role.pk,
+                "name": template.name,
+                "scope_type": ContentType.objects.get_for_model(SiteGroup).pk,
+                "scope": [self.site_group.pk, self.other_site_group.pk],
+            },
+        )
+
+        self.assertTrue(form.is_valid(), form.errors)
+        template = form.save()
+        self.assertEqual(set(template.scopes), {self.site_group, self.other_site_group})
+        self.assertFalse(template.sites.exists())
+
+    def test_template_form_global_clears_scopes(self):
+        """Removing the scope type makes a template global and removes its scope objects."""
+        template = InterfaceTemplate.objects.create(
+            interface_role=self.role,
+            name="Form Global Template",
+            scope_type=ContentType.objects.get_for_model(SiteGroup),
+        )
+        template.set_scopes([self.site_group])
+
+        form = InterfaceTemplateForm(
+            instance=template, data={"interface_role": self.role.pk, "name": template.name, "scope_type": ""}
+        )
+
+        self.assertTrue(form.is_valid(), form.errors)
+        template = form.save()
+        self.assertIsNone(template.scope_type)
+        self.assertFalse(template.site_groups.exists())
+
+    def test_template_form_requires_scope_for_scope_type(self):
+        """A scope type without scope objects would match no interface, so it is rejected."""
+        form = InterfaceTemplateForm(
+            data={
+                "interface_role": self.role.pk,
+                "name": "Form Unscoped Template",
+                "scope_type": ContentType.objects.get_for_model(Site).pk,
+            }
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("scope", form.errors)
 
 
 class InterfaceRoleAssignmentSignalTestCase(PluginModelTestCase):
@@ -422,6 +467,44 @@ class InterfaceRoleAssignmentSignalTestCase(PluginModelTestCase):
         self.interface.refresh_from_db()
         self.assertTrue(self.interface.enabled)
         self.assertEqual(self.interface.speed, 1000)
+
+    def _create_scoped_template(self, name, scopes, **attrs):
+        template = InterfaceTemplate.objects.create(
+            interface_role=self.role,
+            name=name,
+            scope_type=ContentType.objects.get_for_model(type(scopes[0])),
+            **attrs,
+        )
+        template.set_scopes(scopes)
+        return template
+
+    def test_assignment_prefers_template_scoped_to_one_of_multiple_sites(self):
+        """A template scoped to several sites applies to each of them, before site group and global templates."""
+        other_site = Site.objects.create(name="Site-Signal-Other", slug="site-signal-other")
+        InterfaceTemplate.objects.create(interface_role=self.role, name="Global", enabled=True, mtu=1500)
+        self._create_scoped_template("Site Group", [self.site_group], enabled=True, mtu=1600)
+        expected = self._create_scoped_template("Sites", [other_site, self.site], enabled=True, mtu=1700)
+
+        self.assertEqual(list(InterfaceTemplate.objects.for_interface(self.interface, self.role))[0], expected)
+        InterfaceRoleAssignment.objects.create(interface=self.interface, interface_role=self.role)
+
+        self.interface.refresh_from_db()
+        self.assertEqual(self.interface.mtu, 1700)
+
+    def test_assignment_uses_template_scoped_to_one_of_multiple_site_groups(self):
+        """A template scoped to several site groups applies to sites in each of them."""
+        other_site_group = SiteGroup.objects.create(name="SG-Signal-Other", slug="sg-signal-other")
+        other_site = Site.objects.create(name="Site-Signal-Other", slug="site-signal-other")
+        InterfaceTemplate.objects.create(interface_role=self.role, name="Global", enabled=True, mtu=1500)
+        self._create_scoped_template("Other Sites", [other_site], enabled=True, mtu=1700)
+        self._create_scoped_template("Site Groups", [other_site_group, self.site_group], enabled=True, mtu=1600)
+
+        templates = list(InterfaceTemplate.objects.for_interface(self.interface, self.role))
+        self.assertEqual([template.name for template in templates], ["Site Groups", "Global"])
+        InterfaceRoleAssignment.objects.create(interface=self.interface, interface_role=self.role)
+
+        self.interface.refresh_from_db()
+        self.assertEqual(self.interface.mtu, 1600)
 
     def _configure_interface(self):
         self.interface.speed = 1000000

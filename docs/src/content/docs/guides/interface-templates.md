@@ -53,12 +53,18 @@ The template follows the rules NetBox applies to interfaces:
 
 ## Scope
 
-A template applies globally, to a **site group** or to a **site**. When a role has several templates, the most
-specific one that matches the interface's site is used:
+A template applies globally, to one or more **site groups** or to one or more **sites**. Select the scope type
+first, then the sites or site groups the template applies to. A template has a single scope type, so it cannot mix
+sites and site groups.
+
+When a role has several templates, the most specific one that matches the interface's site is used:
 
 1. a template scoped to the device's site,
 2. a template scoped to the site's site group,
 3. a template without a scope.
+
+When several templates of the same scope type match, e.g. two templates that both include the device's site, the
+oldest template is used.
 
 Only one template is applied to an interface; attributes are not merged between templates. A role without a
 matching template does not change the interface.
@@ -85,13 +91,14 @@ VLANs are left out.
 ## Importing templates
 
 Templates can be imported as CSV, JSON or YAML from the template list. Refer to the role by name, the VRF by its
-route distinguisher and the VLAN translation policy by name. Tagged VLANs are written like in the form:
+route distinguisher and the VLAN translation policy by name. The scope is set with `scope_type` and `scope_ids`, the
+comma-separated IDs of the sites or site groups. Tagged VLANs are written like in the form:
 
 ```yaml
 - interface_role: Workstation
-  name: Amsterdam
+  name: Amsterdam and Rotterdam
   scope_type: dcim.site
-  scope_id: 12
+  scope_ids: "12,13"
   mode: tagged
   untagged_vlan_vid: 100
   tagged_vlans_vids: "200,300-305"

@@ -3,7 +3,8 @@ Test cases for interface profiles REST API.
 """
 
 from dcim.choices import InterfaceModeChoices, InterfaceTypeChoices
-from dcim.models import Device, DeviceRole, DeviceType, Interface, Manufacturer, Platform, Site
+from dcim.models import Device, DeviceRole, DeviceType, Interface, Manufacturer, Platform, Site, SiteGroup
+from django.contrib.contenttypes.models import ContentType
 from django.urls import reverse
 from extras.models import ConfigContext
 from ipam.models import VLAN
@@ -492,16 +493,23 @@ class InterfaceTemplateAPITestCase(PluginAPITestCase):
     def setUpTestData(cls):
         cls.role = InterfaceRole.objects.create(name="API Template Role")
         cls.site = Site.objects.create(name="Site-Templates", slug="site-templates")
+        cls.sites = [Site.objects.create(name=f"API Site {i}", slug=f"api-site-{i}") for i in range(2)]
+        cls.site_group = SiteGroup.objects.create(name="API Site Group", slug="api-site-group")
         cls.global_template = InterfaceTemplate.objects.create(
             interface_role=cls.role, name="Global", mode=InterfaceModeChoices.MODE_TAGGED, tagged_vlans_vids=[10, 20]
         )
         cls.site_template = InterfaceTemplate.objects.create(
-            interface_role=cls.role, name="Site", scope=cls.site, mode=InterfaceModeChoices.MODE_ACCESS
+            interface_role=cls.role,
+            name="Site",
+            scope_type=ContentType.objects.get_for_model(Site),
+            mode=InterfaceModeChoices.MODE_ACCESS,
         )
+        cls.site_template.set_scopes([cls.site])
 
     def setUp(self):
         super().setUp()
         self.list_url_name = "plugins-api:interface_profiles-api:interfacetemplate-list"
+        self.detail_url_name = "plugins-api:interface_profiles-api:interfacetemplate-detail"
 
     def test_filters(self):
         self.add_permissions("interface_profiles.view_interfacetemplate")
@@ -552,3 +560,63 @@ class InterfaceTemplateAPITestCase(PluginAPITestCase):
             )
 
         self.assertHttpStatus(response, 400)
+
+    def test_create_with_multiple_scopes(self):
+        self.add_permissions("interface_profiles.add_interfacetemplate")
+
+        data = {
+            "interface_role": self.role.pk,
+            "name": "API Sites",
+            "scope_type": "dcim.site",
+            "scope_ids": [site.pk for site in self.sites],
+        }
+        response = self.client.post(self._get_list_url(), data, format="json")
+
+        self.assertHttpStatus(response, 201)
+        template = InterfaceTemplate.objects.get(name="API Sites")
+        self.assertEqual(set(template.scopes), set(self.sites))
+        self.assertEqual(sorted(response.data["scope_ids"]), sorted(site.pk for site in self.sites))
+        self.assertEqual({scope["id"] for scope in response.data["scopes"]}, {site.pk for site in self.sites})
+
+    def test_update_scope_type_replaces_scopes(self):
+        self.add_permissions("interface_profiles.change_interfacetemplate")
+        template = InterfaceTemplate.objects.create(
+            interface_role=self.role, name="API Update", scope_type=ContentType.objects.get_for_model(Site)
+        )
+        template.set_scopes(self.sites)
+
+        response = self.client.patch(self._get_detail_url(template), {"name": "API Updated"}, format="json")
+        self.assertHttpStatus(response, 200)
+        self.assertEqual(set(template.scopes), set(self.sites))
+
+        response = self.client.patch(
+            self._get_detail_url(template),
+            {"scope_type": "dcim.sitegroup", "scope_ids": [self.site_group.pk]},
+            format="json",
+        )
+        self.assertHttpStatus(response, 200)
+        template.refresh_from_db()
+        self.assertEqual(list(template.scopes), [self.site_group])
+        self.assertFalse(template.sites.exists())
+
+        response = self.client.patch(self._get_detail_url(template), {"scope_type": None}, format="json")
+        self.assertHttpStatus(response, 200)
+        template.refresh_from_db()
+        self.assertIsNone(template.scope_type)
+        self.assertFalse(template.site_groups.exists())
+        self.assertEqual(response.data["scopes"], [])
+
+    def test_invalid_scopes(self):
+        self.add_permissions("interface_profiles.add_interfacetemplate")
+        base = {"interface_role": self.role.pk, "name": "API Invalid"}
+
+        for data in (
+            {"scope_type": "dcim.site"},
+            {"scope_type": "dcim.site", "scope_ids": []},
+            {"scope_type": "dcim.site", "scope_ids": [self.site_group.pk + 1000]},
+            {"scope_ids": [self.sites[0].pk]},
+        ):
+            with self.subTest(data=data), disable_warnings("django.request"):
+                response = self.client.post(self._get_list_url(), {**base, **data}, format="json")
+                self.assertHttpStatus(response, 400)
+                self.assertIn("scope_ids", response.data)

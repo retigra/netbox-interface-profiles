@@ -88,7 +88,13 @@ def _enable_scope_field(form: forms.Form) -> None:
         field.queryset = model.objects.all()
         field.widget.attrs["selector"] = model._meta.label_lower
         field.disabled = False
-        field.label = _(bettertitle(model._meta.verbose_name))
+        field.label = _(bettertitle(model._meta.verbose_name_plural))
+
+
+def _clean_scope(form: forms.Form) -> None:
+    """Require at least one scope object when a scope type is selected."""
+    if form.cleaned_data.get("scope_type") and not form.cleaned_data.get("scope"):
+        form.add_error("scope", _("Select at least one object for the selected scope type."))
 
 
 class UnchangedNullBooleanSelect(forms.NullBooleanSelect):
@@ -131,7 +137,7 @@ class InterfaceTemplateForm(NetBoxModelForm):
         required=False,
         label=_("Scope type"),
     )
-    scope = DynamicModelChoiceField(
+    scope = DynamicModelMultipleChoiceField(
         label=_("Scope"),
         queryset=Site.objects.none(),
         required=False,
@@ -228,19 +234,40 @@ class InterfaceTemplateForm(NetBoxModelForm):
         instance = kwargs.get("instance")
         initial = kwargs.get("initial", {})
 
-        if instance is not None and instance.scope:
-            initial["scope"] = instance.scope
+        if instance is not None and instance.pk and instance.scope_type:
+            initial["scope"] = list(instance.scopes)
             kwargs["initial"] = initial
 
         super().__init__(*args, **kwargs)
 
         _enable_scope_field(self)
+        # The scope objects of another (or no) scope type are not valid choices
         if self.instance and get_field_value(self, "scope_type") != self.instance.scope_type_id:
             self.initial["scope"] = None
 
     def clean(self):
         super().clean()
-        self.instance.scope = self.cleaned_data.get("scope")
+        _clean_scope(self)
+
+    def _save_m2m(self):
+        super()._save_m2m()
+        self.instance.set_scopes(self.cleaned_data.get("scope") or [])
+
+
+class ScopeIDsField(forms.Field):
+    """IDs of scope objects, entered as comma-separated numbers or as a list."""
+
+    def to_python(self, value):
+        if value in self.empty_values:
+            return []
+        if isinstance(value, int):
+            value = [value]
+        elif isinstance(value, str):
+            value = [part for part in value.replace(" ", "").split(",") if part]
+        try:
+            return [int(pk) for pk in value]
+        except (TypeError, ValueError):
+            raise forms.ValidationError(_("Enter a comma-separated list of IDs.")) from None
 
 
 class InterfaceTemplateImportForm(NetBoxModelImportForm):
@@ -257,6 +284,11 @@ class InterfaceTemplateImportForm(NetBoxModelImportForm):
         required=False,
         label=_("Scope type"),
         help_text=_("dcim.site or dcim.sitegroup. Leave empty for a global template."),
+    )
+    scope_ids = ScopeIDsField(
+        required=False,
+        label=_("Scope IDs"),
+        help_text=_("Comma-separated IDs of the sites or site groups of the scope type"),
     )
     duplex = CSVChoiceField(choices=InterfaceDuplexChoices, required=False, label=_("Duplex"))
     mode = CSVChoiceField(choices=InterfaceModeChoices, required=False, label=_("802.1Q mode"))
@@ -279,7 +311,41 @@ class InterfaceTemplateImportForm(NetBoxModelImportForm):
 
     class Meta:
         model = InterfaceTemplate
-        fields = ("interface_role", "scope_type", "scope_id", "name", "description", *ATTRIBUTE_FIELDS, "tags")
+        fields = ("interface_role", "scope_type", "scope_ids", "name", "description", *ATTRIBUTE_FIELDS, "tags")
+
+    def clean(self):
+        super().clean()
+
+        # When updating, NetBox removes the fields that are missing from the record
+        current_scope_type = self.instance.scope_type if self.instance.pk else None
+        scope_type = self.cleaned_data.get("scope_type") if "scope_type" in self.fields else current_scope_type
+        scope_ids = self.cleaned_data.get("scope_ids") if "scope_ids" in self.fields else None
+        self._scopes = None
+
+        if scope_type is None:
+            if scope_ids:
+                self.add_error("scope_ids", _("A scope type is required to assign scope objects."))
+            self._scopes = []
+        elif scope_ids is None:
+            # Existing scope objects only remain valid when the scope type is unchanged
+            if not self.instance.pk or scope_type != current_scope_type:
+                self.add_error("scope_ids", _("Select at least one object for the scope type."))
+        elif not scope_ids:
+            self.add_error("scope_ids", _("Select at least one object for the scope type."))
+        else:
+            self._scopes = list(scope_type.model_class().objects.filter(pk__in=scope_ids))
+            if missing := set(scope_ids) - {scope.pk for scope in self._scopes}:
+                self.add_error(
+                    "scope_ids",
+                    _("Unknown {scope_type} IDs: {ids}").format(
+                        scope_type=scope_type.name, ids=", ".join(map(str, sorted(missing)))
+                    ),
+                )
+
+    def _save_m2m(self):
+        super()._save_m2m()
+        if self._scopes is not None:
+            self.instance.set_scopes(self._scopes)
 
     def clean_duplex(self):
         return self.cleaned_data["duplex"] or None
@@ -314,7 +380,7 @@ class InterfaceTemplateBulkEditForm(NetBoxModelBulkEditForm):
         required=False,
         label=_("Scope type"),
     )
-    scope = DynamicModelChoiceField(
+    scope = DynamicModelMultipleChoiceField(
         label=_("Scope"),
         queryset=Site.objects.none(),
         required=False,
@@ -395,7 +461,7 @@ class InterfaceTemplateBulkEditForm(NetBoxModelBulkEditForm):
     )
     nullable_fields = (
         "description",
-        "scope",
+        "scope_type",
         "mgmt_only",
         "interface_description",
         "speed",
@@ -413,6 +479,11 @@ class InterfaceTemplateBulkEditForm(NetBoxModelBulkEditForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         _enable_scope_field(self)
+
+    def clean(self):
+        super().clean()
+        if "scope_type" in self.changed_data:
+            _clean_scope(self)
 
 
 class InterfaceTemplateFilterSetForm(NetBoxModelFilterSetForm):

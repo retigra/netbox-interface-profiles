@@ -2,7 +2,8 @@
 Test cases for interface profiles GraphQL API.
 """
 
-from dcim.models import Platform
+from dcim.models import Platform, Site
+from django.contrib.contenttypes.models import ContentType
 
 from ..models import InterfaceRole, InterfaceTemplate, ProfileConfigTemplate
 from ..testing import PluginGraphQLTestCase
@@ -84,13 +85,18 @@ class InterfaceRoleTemplateGraphQLTestCase(PluginGraphQLTestCase):
             name="GraphQL Template",
             mtu=9000,
             mode="access",
+            scope_type=ContentType.objects.get_for_model(Site),
         )
+        cls.site = Site.objects.create(name="GraphQL Site", slug="graphql-site")
+        cls.template.set_scopes([cls.site])
 
     def test_query_interface_role_template_with_relations(self):
         """Test the plugin template type exposes its own fields and does not collide with dcim's."""
         self.add_permissions(
             "interface_profiles.view_interfacerole",
             "interface_profiles.view_interfacetemplate",
+            "dcim.view_site",
+            "dcim.view_sitegroup",
         )
 
         query = """
@@ -101,6 +107,9 @@ class InterfaceRoleTemplateGraphQLTestCase(PluginGraphQLTestCase):
                 mtu
                 mode
                 interface_role { id name }
+                scope_type { model }
+                sites { id name }
+                site_groups { id }
             }
         }
         """
@@ -114,6 +123,9 @@ class InterfaceRoleTemplateGraphQLTestCase(PluginGraphQLTestCase):
         self.assertEqual(data[0]["mtu"], 9000)
         self.assertEqual(data[0]["mode"], "access")
         self.assertEqual(data[0]["interface_role"]["id"], str(self.role.pk))
+        self.assertEqual(data[0]["scope_type"]["model"], "site")
+        self.assertEqual(data[0]["sites"], [{"id": str(self.site.pk), "name": self.site.name}])
+        self.assertEqual(data[0]["site_groups"], [])
 
 
 class ProfileConfigTemplateGraphQLTestCase(PluginGraphQLTestCase):

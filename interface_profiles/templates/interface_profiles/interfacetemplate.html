@@ -18,8 +18,13 @@
           <tr>
             <th scope="row">Scope</th>
             <td>
-              {% if object.scope %}
-                {{ object.scope|linkify }}
+              {% if object.scope_type %}
+                {{ object.scope_type.name|bettertitle }}:
+                {% for scope in object.scopes %}
+                  {{ scope|linkify }}{% if not forloop.last %}, {% endif %}
+                {% empty %}
+                  <span class="text-muted">None</span>
+                {% endfor %}
               {% else %}
                 <span class="text-muted">Global</span>
               {% endif %}
