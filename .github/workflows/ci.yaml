@@ -7,6 +7,11 @@ on:
       - main
       - develop
   pull_request:
+  # Called by the publish workflow, so a release is only published when the tests pass
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   lint:
@@ -15,22 +20,27 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
 
       - name: Run Ruff
-        run: uvx ruff@0.14.14 check netbox_interface_profiles/
+        run: uvx ruff@0.14.14 check interface_profiles/
 
   test:
-    name: Test (Python ${{ matrix.python-version }})
+    name: Test (NetBox ${{ matrix.netbox-version }}, Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     needs: lint
 
+    # The plugin is bound to NetBox versions, so each NetBox version is tested with the Python version of its official
+    # Docker image. Add an entry here to test another NetBox version.
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13", "3.14"]
+        include:
+          - netbox-version: "4.7.3"
+            python-version: "3.14"
 
     services:
       postgres:
@@ -59,7 +69,7 @@ jobs:
 
     steps:
       - name: Checkout plugin code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           path: plugin
 
@@ -73,11 +83,12 @@ jobs:
 
       - name: Clone NetBox
         run: |
-          git clone --depth 1 --branch v4.7.3 https://github.com/netbox-community/netbox.git
+          git clone --depth 1 --branch v${{ matrix.netbox-version }} https://github.com/netbox-community/netbox.git
 
       - name: Install NetBox dependencies
         working-directory: netbox
-        run: uv pip install --system -r requirements.txt
+        # tblib lets the parallel test runner report failures instead of crashing on unpicklable tracebacks
+        run: uv pip install --system -r requirements.txt tblib
 
       - name: Install plugin
         working-directory: plugin
@@ -112,7 +123,7 @@ jobs:
           REDIS_HOST: localhost
           REDIS_PORT: 6379
         run: |
-          python manage.py makemigrations --check netbox_interface_profiles
+          python manage.py makemigrations --check interface_profiles
 
       - name: Collect static files
         working-directory: netbox/netbox
@@ -138,4 +149,4 @@ jobs:
           REDIS_HOST: localhost
           REDIS_PORT: 6379
         run: |
-          python manage.py test netbox_interface_profiles.tests --parallel --keepdb -v 2
+          python manage.py test interface_profiles.tests --parallel --keepdb -v 2

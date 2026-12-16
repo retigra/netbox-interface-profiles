@@ -1,11 +1,11 @@
 ---
 title: Introduction
-description: What NetBox Interface Profiles does and how its objects relate to each other.
+description: What Interface Profiles does and how its objects relate to each other.
 sidebar:
   order: 1
 ---
 
-NetBox Interface Profiles adds **interface roles** to NetBox. A role describes what an interface is used for,
+Interface Profiles adds **interface roles** to NetBox. A role describes what an interface is used for,
 such as an access port for workstations, a port for access points or an uplink. Assigning a role to an interface
 configures it: the plugin applies the role's interface attributes and VLANs, and renders the configuration the
 device needs for that interface.
@@ -42,7 +42,8 @@ Role Group ─┬─ Interface Role ─┬─ Interface Template   (attributes +
    [synchronize](../../guides/synchronization/) the role. A dry run shows every interface that would change
    before anything is saved.
 4. Device config templates call `interface_config_render(interface)` to embed the rendered configuration of
-   each interface in the device configuration.
+   each interface in the device configuration. Automation can also fetch the role and rendered configuration of
+   an interface directly from the [REST API](../../reference/api/#interface-configuration).
 
 Continue with the [installation](../installation/), or follow the [quick start](../quick-start/) for a
 walkthrough.

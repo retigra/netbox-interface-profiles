@@ -5,12 +5,12 @@ import { defineConfig } from 'astro/config';
 import { repository, root, version } from './site.mjs';
 
 export default defineConfig({
-	site: 'https://wouterdebruijn.github.io',
+	site: 'https://retigra.github.io',
 	base: `${root}${version}/`,
 	trailingSlash: 'always',
 	integrations: [
 		starlight({
-			title: 'NetBox Interface Profiles',
+			title: 'Interface Profiles',
 			description: 'Assign roles to NetBox interfaces and keep their configuration in sync.',
 			favicon: '/favicon.svg',
 			logo: { src: './src/assets/logo.svg' },
