@@ -14,6 +14,7 @@ from netbox.graphql.types import NetBoxObjectType
 from ..models import InterfaceTemplate
 
 if TYPE_CHECKING:
+    from dcim.graphql.types import SiteGroupType, SiteType
     from netbox.graphql.types import ContentTypeType
 
     from .interface_role import InterfaceRoleType
@@ -29,6 +30,8 @@ class InterfaceRoleTemplateType(NetBoxObjectType):
 
     interface_role: Annotated["InterfaceRoleType", strawberry.lazy("netbox_interface_profiles.graphql.interface_role")]
     scope_type: Annotated["ContentTypeType", strawberry.lazy("netbox.graphql.types")] | None
+    sites: list[Annotated["SiteType", strawberry.lazy("dcim.graphql.types")]]
+    site_groups: list[Annotated["SiteGroupType", strawberry.lazy("dcim.graphql.types")]]
 
 
 @strawberry.type(name="Query")

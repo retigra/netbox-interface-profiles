@@ -2,10 +2,11 @@
 Test cases for netbox interface profiles REST API.
 """
 
-from dcim.models import Platform
+from dcim.models import Platform, Site, SiteGroup
+from django.contrib.contenttypes.models import ContentType
 from django.urls import reverse
 
-from ..models import InterfaceRole, ProfileConfigTemplate, RoleGroup
+from ..models import InterfaceRole, InterfaceTemplate, ProfileConfigTemplate, RoleGroup
 from ..testing import PluginAPITestCase
 from ..testing.utils import create_tags, disable_warnings, get_random_string
 
@@ -211,6 +212,81 @@ class RoleGroupAPITestCase(PluginAPITestCase):
         self.assertHttpStatus(response, 201)
         self.assertEqual(response.data["group"]["id"], self.group.pk)
         self.assertEqual(InterfaceRole.objects.get(name="Access VLAN 10").group, self.group)
+
+
+class InterfaceTemplateAPITestCase(PluginAPITestCase):
+    """Test the scope of InterfaceTemplate API endpoints."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.role = InterfaceRole.objects.create(name="API Template Role")
+        cls.sites = [Site.objects.create(name=f"API Site {i}", slug=f"api-site-{i}") for i in range(2)]
+        cls.site_group = SiteGroup.objects.create(name="API Site Group", slug="api-site-group")
+
+    def setUp(self):
+        super().setUp()
+        self.list_url_name = "plugins-api:netbox_interface_profiles-api:interfacetemplate-list"
+        self.detail_url_name = "plugins-api:netbox_interface_profiles-api:interfacetemplate-detail"
+
+    def test_create_with_multiple_scopes(self):
+        self.add_permissions("netbox_interface_profiles.add_interfacetemplate")
+
+        data = {
+            "interface_role": self.role.pk,
+            "name": "API Sites",
+            "scope_type": "dcim.site",
+            "scope_ids": [site.pk for site in self.sites],
+        }
+        response = self.client.post(self._get_list_url(), data, format="json")
+
+        self.assertHttpStatus(response, 201)
+        template = InterfaceTemplate.objects.get(name="API Sites")
+        self.assertEqual(set(template.scopes), set(self.sites))
+        self.assertEqual(sorted(response.data["scope_ids"]), sorted(site.pk for site in self.sites))
+        self.assertEqual({scope["id"] for scope in response.data["scopes"]}, {site.pk for site in self.sites})
+
+    def test_update_scope_type_replaces_scopes(self):
+        self.add_permissions("netbox_interface_profiles.change_interfacetemplate")
+        template = InterfaceTemplate.objects.create(
+            interface_role=self.role, name="API Update", scope_type=ContentType.objects.get_for_model(Site)
+        )
+        template.set_scopes(self.sites)
+
+        response = self.client.patch(self._get_detail_url(template), {"name": "API Updated"}, format="json")
+        self.assertHttpStatus(response, 200)
+        self.assertEqual(set(template.scopes), set(self.sites))
+
+        response = self.client.patch(
+            self._get_detail_url(template),
+            {"scope_type": "dcim.sitegroup", "scope_ids": [self.site_group.pk]},
+            format="json",
+        )
+        self.assertHttpStatus(response, 200)
+        template.refresh_from_db()
+        self.assertEqual(list(template.scopes), [self.site_group])
+        self.assertFalse(template.sites.exists())
+
+        response = self.client.patch(self._get_detail_url(template), {"scope_type": None}, format="json")
+        self.assertHttpStatus(response, 200)
+        template.refresh_from_db()
+        self.assertIsNone(template.scope_type)
+        self.assertFalse(template.site_groups.exists())
+        self.assertEqual(response.data["scopes"], [])
+
+    def test_invalid_scopes(self):
+        self.add_permissions("netbox_interface_profiles.add_interfacetemplate")
+        base = {"interface_role": self.role.pk, "name": "API Invalid"}
+
+        for data in (
+            {"scope_type": "dcim.site"},
+            {"scope_type": "dcim.site", "scope_ids": []},
+            {"scope_type": "dcim.site", "scope_ids": [self.site_group.pk + 1000]},
+            {"scope_ids": [self.sites[0].pk]},
+        ):
+            with self.subTest(data=data), disable_warnings("django.request"):
+                response = self.client.post(self._get_list_url(), {**base, **data}, format="json")
+                self.assertHttpStatus(response, 400)
+                self.assertIn("scope_ids", response.data)
 
 
 class ProfileConfigTemplateAPITestCase(PluginAPITestCase):

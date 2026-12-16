@@ -24,6 +24,12 @@ from ..models import InterfaceRole, InterfaceTemplate
 INTERFACE_TEMPLATE_SCOPE_TYPES = ("site", "sitegroup")
 
 
+def clean_scope(form) -> None:
+    """Require at least one scope object when a scope type is selected."""
+    if form.cleaned_data.get("scope_type") and not form.cleaned_data.get("scope"):
+        form.add_error("scope", _("Select at least one object for the selected scope type."))
+
+
 class InterfaceTemplateForm(NetBoxModelForm):
     """Create / Edit form for InterfaceTemplate."""
 
@@ -37,7 +43,7 @@ class InterfaceTemplateForm(NetBoxModelForm):
         required=False,
         label=_("Scope type"),
     )
-    scope = DynamicModelChoiceField(
+    scope = DynamicModelMultipleChoiceField(
         label=_("Scope"),
         queryset=Site.objects.none(),
         required=False,
@@ -159,8 +165,8 @@ class InterfaceTemplateForm(NetBoxModelForm):
         instance = kwargs.get("instance")
         initial = kwargs.get("initial", {})
 
-        if instance is not None and instance.scope:
-            initial["scope"] = instance.scope
+        if instance is not None and instance.pk and instance.scope_type:
+            initial["scope"] = list(instance.scopes)
             kwargs["initial"] = initial
 
         super().__init__(*args, **kwargs)
@@ -176,16 +182,21 @@ class InterfaceTemplateForm(NetBoxModelForm):
                 self.fields["scope"].queryset = model.objects.all()
                 self.fields["scope"].widget.attrs["selector"] = model._meta.label_lower
                 self.fields["scope"].disabled = False
-                self.fields["scope"].label = _(bettertitle(model._meta.verbose_name))
+                self.fields["scope"].label = _(bettertitle(model._meta.verbose_name_plural))
             except ObjectDoesNotExist:
                 pass
 
-            if self.instance and scope_type_id != self.instance.scope_type_id:
-                self.initial["scope"] = None
+        # The scope objects of another (or no) scope type are not valid choices
+        if self.instance and scope_type_id != self.instance.scope_type_id:
+            self.initial["scope"] = None
 
     def clean(self):
         super().clean()
-        self.instance.scope = self.cleaned_data.get("scope")
+        clean_scope(self)
+
+    def _save_m2m(self):
+        super()._save_m2m()
+        self.instance.set_scopes(self.cleaned_data.get("scope") or [])
 
     def clean_tagged_vlans_vids(self):
         """Convert comma-separated VIDs string to JSON list."""
@@ -259,7 +270,7 @@ class InterfaceTemplateBulkEditForm(NetBoxModelBulkEditForm):
         required=False,
         label=_("Scope type"),
     )
-    scope = DynamicModelChoiceField(
+    scope = DynamicModelMultipleChoiceField(
         label=_("Scope"),
         queryset=Site.objects.none(),
         required=False,
@@ -303,8 +314,7 @@ class InterfaceTemplateBulkEditForm(NetBoxModelBulkEditForm):
         required=False, label=_("Clear untagged VLAN"), widget=BulkEditNullBooleanSelect()
     )
 
-    class Meta:
-        nullable_fields = ("description", "scope", "speed", "duplex", "mtu", "mode", "poe_mode")
+    nullable_fields = ("description", "scope_type", "speed", "duplex", "mtu", "mode", "poe_mode")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -316,9 +326,14 @@ class InterfaceTemplateBulkEditForm(NetBoxModelBulkEditForm):
                 self.fields["scope"].queryset = model.objects.all()
                 self.fields["scope"].widget.attrs["selector"] = model._meta.label_lower
                 self.fields["scope"].disabled = False
-                self.fields["scope"].label = _(bettertitle(model._meta.verbose_name))
+                self.fields["scope"].label = _(bettertitle(model._meta.verbose_name_plural))
             except ObjectDoesNotExist:
                 pass
+
+    def clean(self):
+        super().clean()
+        if "scope_type" in self.changed_data:
+            clean_scope(self)
 
 
 class InterfaceTemplateFilterSetForm(NetBoxModelFilterSetForm):

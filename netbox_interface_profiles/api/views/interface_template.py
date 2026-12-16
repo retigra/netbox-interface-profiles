@@ -15,6 +15,6 @@ class InterfaceTemplateViewSet(NetBoxModelViewSet):
     queryset = InterfaceTemplate.objects.select_related(
         "interface_role",
         "scope_type",
-    )
+    ).prefetch_related("sites", "site_groups")
     serializer_class = InterfaceTemplateSerializer
     filterset_class = filtersets.InterfaceTemplateFilterSet

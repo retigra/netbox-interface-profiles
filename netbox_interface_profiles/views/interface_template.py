@@ -13,7 +13,7 @@ class InterfaceTemplateView(generic.ObjectView):
     queryset = models.InterfaceTemplate.objects.select_related(
         "interface_role",
         "scope_type",
-    )
+    ).prefetch_related("sites", "site_groups")
 
 
 class InterfaceTemplateListView(generic.ObjectListView):
@@ -22,7 +22,7 @@ class InterfaceTemplateListView(generic.ObjectListView):
     queryset = models.InterfaceTemplate.objects.select_related(
         "interface_role",
         "scope_type",
-    )
+    ).prefetch_related("sites", "site_groups")
     table = tables.InterfaceTemplateTable
     filterset = filtersets.InterfaceTemplateFilterSet
     filterset_form = forms.InterfaceTemplateFilterSetForm
@@ -56,6 +56,12 @@ class InterfaceTemplateBulkEditView(generic.BulkEditView):
     filterset = filtersets.InterfaceTemplateFilterSet
     table = tables.InterfaceTemplateTable
     form = forms.InterfaceTemplateBulkEditForm
+
+    def post_save_operations(self, form, obj):
+        super().post_save_operations(form, obj)
+        # Scope objects are not a model field, so they are assigned once the scope type is saved
+        if obj.scope_type is None or "scope" in form.changed_data:
+            obj.set_scopes(form.cleaned_data.get("scope") or [])
 
 
 class InterfaceTemplateBulkDeleteView(generic.BulkDeleteView):

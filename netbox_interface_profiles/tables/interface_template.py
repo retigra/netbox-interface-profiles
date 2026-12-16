@@ -11,7 +11,14 @@ from ..models import InterfaceTemplate
 class InterfaceTemplateTable(NetBoxTable):
     name = tables.Column(linkify=True)
     interface_role = tables.Column(linkify=True)
-    scope = tables.Column(verbose_name="Scope", default="—", orderable=False)
+    scope_type = columns.ContentTypeColumn(verbose_name="Scope Type")
+    # The scopes property already returns a (prefetched) queryset, which must not be filtered again
+    scopes = columns.ManyToManyColumn(
+        verbose_name="Scope",
+        linkify_item=True,
+        filter=lambda scopes: scopes,
+        orderable=False,
+    )
     speed = tables.Column(verbose_name="Speed (Mbps)")
     mode = tables.Column()
     enabled = tables.BooleanColumn()
@@ -38,7 +45,8 @@ class InterfaceTemplateTable(NetBoxTable):
             "id",
             "name",
             "interface_role",
-            "scope",
+            "scope_type",
+            "scopes",
             "description",
             "speed",
             "duplex",
@@ -62,7 +70,7 @@ class InterfaceTemplateTable(NetBoxTable):
         default_columns = (
             "name",
             "interface_role",
-            "scope",
+            "scopes",
             "speed",
             "mode",
             "enabled",
